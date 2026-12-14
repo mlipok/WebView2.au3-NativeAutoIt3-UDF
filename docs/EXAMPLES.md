@@ -1,5 +1,9 @@
 # Examples and upstream copy/adaptation
 
+## 058_NavigateAndCapture.au3
+
+[Example 058](../examples/058_NavigateAndCapture.au3) opens the [Chromium Snapshots list for Windows](https://commondatastorage.googleapis.com/chromium-browser-snapshots/index.html?prefix=Win/), the same page used by [au3WebDriver DemoSleep](https://github.com/Danp2/au3WebDriver/blob/master/wd_demo.au3#L3473). Normal mode requires Internet access. The example allows up to 10 seconds for navigation, then separately waits up to three minutes for the loading indicator to disappear and list rows to appear. Once ready, it saves a PNG in the temporary directory and opens it in the default image viewer. The console and window title show the path. If the list does not become ready, the window stays open and no PNG is saved. The `--smoke` mode uses the bundled local page, skips the external viewer and verifies the PNG signature, invalid inputs, cancellation, timeout, recovery and queued delivery.
+
 ## 057_PersistentCss.au3
 
 [Example 057](../examples/057_PersistentCss.au3) works offline. It opens a blue card in document A. Click **Register CSS**, then **Reload** to turn the current page green. Use **Navigate to B** or **Navigate to A** to see the style on another page. Click **Remove CSS** to unregister the returned ID. The loaded card stays green until **Reload** or a new navigation restores the blue card. The log shows the ID, style count and computed background. Pass `--smoke` to exercise the navigation and registration lifecycle without opening a visible window. The full manual layout and button sequence remain WIP.

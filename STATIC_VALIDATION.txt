@@ -1,3 +1,8 @@
+# Example 058: navigation wait and capture
+
+- Au3Check 3.3.18.0 reported 0 errors and 0 warnings for the public entry point and example. Tidy reported eight nested relative-include warnings, which Au3Check resolved. Project structure validation passed.
+- Offline x86 and x64 smoke checks covered PNG output, cancellation, timeout, recovery and queued delivery. A live x64 run verified that the Chromium Snapshots readiness condition becomes true after navigation. The normal example also worked in a manual run. Redirects and view destruction during a pending wait were outside this validation.
+
 # 2026-11-21: Reload action in example 057
 
 - Added a Reload button that uses the native WebView2 reload helper and reports the resulting style through the existing operation log.
