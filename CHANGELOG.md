@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Applications can wait for a page to finish navigating with a configurable timeout. Example 058 waits for the Chromium Snapshots list to load, then saves a PNG and opens it in the default image viewer.
+
 - Applications can register CSS for new documents and unregister the style by ID. Example 057 shows the effect after reloading the current page or navigating to another page.
 
 - Example 056 opens XLS and XLSX workbooks offline, edits cells in the selected worksheet and saves a separate copy in the original format.

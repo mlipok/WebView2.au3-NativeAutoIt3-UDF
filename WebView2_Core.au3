@@ -3,6 +3,7 @@
 
 #include <WinAPI.au3>
 #include <WinAPICom.au3>
+#include <WinAPIShPath.au3>
 #include <StructureConstants.au3>
 
 #include "WebView2_Constants.au3"
@@ -64,6 +65,12 @@ Global Enum _
 		$__WEBVIEW2_INSTANCE_MENU_ITEM_TOKEN, _
 		$__WEBVIEW2_INSTANCE_MENU_ITEM_CALLBACK, _
 		$__WEBVIEW2_INSTANCE_MENU_ITEM_CONTEXT, _
+		$__WEBVIEW2_INSTANCE_NAV_WAIT_TICKET, _
+		$__WEBVIEW2_INSTANCE_NAV_WAIT_URI, _
+		$__WEBVIEW2_INSTANCE_NAV_WAIT_ID, _
+		$__WEBVIEW2_INSTANCE_NAV_WAIT_DONE, _
+		$__WEBVIEW2_INSTANCE_NAV_WAIT_SUCCESS, _
+		$__WEBVIEW2_INSTANCE_NAV_WAIT_STATUS, _
 		$__WEBVIEW2_INSTANCE_FIELDS
 
 Global $__g_aWebView2_Instances[$WEBVIEW2_MAX_INSTANCES][$__WEBVIEW2_INSTANCE_FIELDS]
@@ -89,6 +96,7 @@ Global $__g_bWebView2_Trace = True
 Global $__g_iWebView2_DebugLevel = $WEBVIEW2_DEBUG_FULL
 Global $__g_fnWebView2_Sleep = Default
 Global $__g_aWebView2_Tabs[$WEBVIEW2_MAX_INSTANCES]
+Global $__g_iWebView2_NavWaitTicket = 0
 
 ; Win32 MSG structure used by the internal message pump.
 ; Defined locally because AutoIt 3.3.18.0 does not expose $tagMSG through the includes used by this UDF.
@@ -809,6 +817,91 @@ Func _WebView2_Navigate($iWebView, $sURI)
 	If Not $__WebView2DirectError Then $__g_aWebView2_Instances[$iWebView][$__WEBVIEW2_INSTANCE_NEW_WINDOW_FRESH] = False
 	Return SetError($__WebView2DirectError, $__WebView2DirectExtended, $__WebView2DirectResult)
 EndFunc   ;==>_WebView2_Navigate
+
+; #FUNCTION# ====================================================================================================================
+; Name ..........: _WebView2_NavigateAndWait
+; Description ...: Starts a navigation and waits for its native completion.
+; Syntax ........: _WebView2_NavigateAndWait($iWebView, $sURI[, $iTimeoutMs = 30000])
+; Parameters ....: $iWebView - WebView instance ID.
+;                  $sURI - Absolute URI to navigate to.
+;                  $iTimeoutMs - Positive integer timeout in milliseconds. Default is 30000.
+; Return values .: On Success - True.
+;                  On Failure - False and sets @error to one of the following:
+;                  $WEBVIEW2_ERR_INVALID_INSTANCE - The view is invalid or was destroyed while waiting.
+;                  $WEBVIEW2_ERR_INVALID_PARAMETER - The URI or timeout is invalid.
+;                  $WEBVIEW2_ERR_BUSY - This view already has an outstanding wait.
+;                  $WEBVIEW2_ERR_TIMEOUT - No matching completion arrived before the deadline.
+;                  $WEBVIEW2_ERR_NAVIGATION_FAILED - Native completion failed. @extended is COREWEBVIEW2_WEB_ERROR_STATUS.
+;                  Propagates @error and @extended from _WebView2_Navigate() and the configured sleep callback contract.
+; Author ........: mLipok
+; Modified ......:
+; Remarks .......: Call from the host loop outside native callbacks. Existing callbacks keep their delivery mode.
+;                  Avoid issuing another navigation to the same URI on the same view until this one completes.
+;                  Timeout ends the wait only. A successful navigation does not imply application data is ready.
+; Related .......: _WebView2_Navigate, _WebView2_SetCallback, _WebView2_Stop
+; Link ..........:
+; Example .......: .\examples\058_NavigateAndCapture.au3
+; ===============================================================================================================================
+Func _WebView2_NavigateAndWait($iWebView, $sURI, $iTimeoutMs = 30000)
+	If Not __WebView2_Instance_IsValid($iWebView) Then
+		__WebView2_Fail($WEBVIEW2_ERR_INVALID_INSTANCE, 0, "Invalid WebView2 instance.", False)
+		Return SetError($WEBVIEW2_ERR_INVALID_INSTANCE, 0, False)
+	EndIf
+	If Not IsString($sURI) Or Not IsInt($iTimeoutMs) Or $iTimeoutMs < 1 Then
+		__WebView2_Fail($WEBVIEW2_ERR_INVALID_PARAMETER, 0, "Expected an absolute URI and a positive integer timeout.", False)
+		Return SetError($WEBVIEW2_ERR_INVALID_PARAMETER, 0, False)
+	EndIf
+	$sURI = StringStripWS($sURI, BitOR($STR_STRIPLEADING, $STR_STRIPTRAILING))
+	If Not StringRegExp($sURI, "^[A-Za-z][A-Za-z0-9+.-]*:") Then
+		__WebView2_Fail($WEBVIEW2_ERR_INVALID_PARAMETER, 0, "Expected an absolute navigation URI.", False)
+		Return SetError($WEBVIEW2_ERR_INVALID_PARAMETER, 0, False)
+	EndIf
+	If $__g_aWebView2_Instances[$iWebView][$__WEBVIEW2_INSTANCE_NAV_WAIT_TICKET] Then
+		__WebView2_Fail($WEBVIEW2_ERR_BUSY, 0, "A navigation wait is already active for this view.", False)
+		Return SetError($WEBVIEW2_ERR_BUSY, 0, False)
+	EndIf
+
+	$__g_iWebView2_NavWaitTicket += 1
+	Local $iTicket = $__g_iWebView2_NavWaitTicket, $hTimer = TimerInit()
+	$__g_aWebView2_Instances[$iWebView][$__WEBVIEW2_INSTANCE_NAV_WAIT_TICKET] = $iTicket
+	$__g_aWebView2_Instances[$iWebView][$__WEBVIEW2_INSTANCE_NAV_WAIT_URI] = $sURI
+	$__g_aWebView2_Instances[$iWebView][$__WEBVIEW2_INSTANCE_NAV_WAIT_ID] = Null
+	$__g_aWebView2_Instances[$iWebView][$__WEBVIEW2_INSTANCE_NAV_WAIT_DONE] = False
+
+	Local $bStarted = _WebView2_Navigate($iWebView, $sURI)
+	Local $iError = @error, $iExtended = @extended
+	If Not $bStarted And Not $iError Then
+		$iError = _WebView2_Error_GetCode()
+		$iExtended = _WebView2_Error_GetExtended()
+	EndIf
+	While $bStarted And Not $iError And $__g_aWebView2_Instances[$iWebView][$__WEBVIEW2_INSTANCE_NAV_WAIT_TICKET] = $iTicket
+		If $__g_aWebView2_Instances[$iWebView][$__WEBVIEW2_INSTANCE_NAV_WAIT_DONE] Or TimerDiff($hTimer) >= $iTimeoutMs Then ExitLoop
+		__WebView2_PumpMessages()
+		If $__g_aWebView2_Instances[$iWebView][$__WEBVIEW2_INSTANCE_NAV_WAIT_TICKET] <> $iTicket Or $__g_aWebView2_Instances[$iWebView][$__WEBVIEW2_INSTANCE_NAV_WAIT_DONE] Then ExitLoop
+		__WebView2_Sleep(1)
+		$iError = @error
+		$iExtended = @extended
+	WEnd
+
+	If $__g_aWebView2_Instances[$iWebView][$__WEBVIEW2_INSTANCE_NAV_WAIT_TICKET] <> $iTicket Then
+		__WebView2_Fail($WEBVIEW2_ERR_INVALID_INSTANCE, 0, "WebView2 was destroyed while waiting for navigation.", False)
+		Return SetError($WEBVIEW2_ERR_INVALID_INSTANCE, 0, False)
+	EndIf
+	$__g_aWebView2_Instances[$iWebView][$__WEBVIEW2_INSTANCE_NAV_WAIT_TICKET] = 0
+	$__g_aWebView2_Instances[$iWebView][$__WEBVIEW2_INSTANCE_NAV_WAIT_URI] = ""
+	If Not $bStarted Or $iError Then Return SetError($iError, $iExtended, False)
+	If Not $__g_aWebView2_Instances[$iWebView][$__WEBVIEW2_INSTANCE_NAV_WAIT_DONE] Then
+		__WebView2_Fail($WEBVIEW2_ERR_TIMEOUT, 0, "Timed out waiting for WebView2 navigation.", False)
+		Return SetError($WEBVIEW2_ERR_TIMEOUT, 0, False)
+	EndIf
+	If Not $__g_aWebView2_Instances[$iWebView][$__WEBVIEW2_INSTANCE_NAV_WAIT_SUCCESS] Then
+		$iExtended = $__g_aWebView2_Instances[$iWebView][$__WEBVIEW2_INSTANCE_NAV_WAIT_STATUS]
+		__WebView2_Fail($WEBVIEW2_ERR_NAVIGATION_FAILED, $iExtended, "WebView2 navigation did not complete successfully.", False)
+		Return SetError($WEBVIEW2_ERR_NAVIGATION_FAILED, $iExtended, False)
+	EndIf
+	__WebView2_Error_Clear()
+	Return SetError(0, 0, True)
+EndFunc   ;==>_WebView2_NavigateAndWait
 
 ; #FUNCTION# ====================================================================================================================
 ; Name ..........: _WebView2_NavigateToString
@@ -2729,6 +2822,14 @@ Func __WebView2_NavigationStarting_Invoke($pSelf, $pSender, $pArgs)
 		$oArgs.get_IsUserInitiated($bUserInitiated)
 		$oArgs.get_IsRedirected($bRedirected)
 		Local $sURI = __WebView2_CoTaskMemString_ReadAndFree($pURI)
+		If $__g_aWebView2_Instances[$iSlot][$__WEBVIEW2_INSTANCE_NAV_WAIT_TICKET] And _
+				Not IsInt($__g_aWebView2_Instances[$iSlot][$__WEBVIEW2_INSTANCE_NAV_WAIT_ID]) And _
+				$bUserInitiated And Not $bRedirected And _
+				__WebView2_NavigationWait_UriMatches($__g_aWebView2_Instances[$iSlot][$__WEBVIEW2_INSTANCE_NAV_WAIT_URI], $sURI) Then
+			Local $iNavigationId = 0
+			Local $iResult = $oArgs.get_NavigationId($iNavigationId)
+			If Not @error And $iResult = $WEBVIEW2_S_OK Then $__g_aWebView2_Instances[$iSlot][$__WEBVIEW2_INSTANCE_NAV_WAIT_ID] = $iNavigationId
+		EndIf
 
 		Local $fnCallback = $__g_aWebView2_Instances[$iSlot][$__WEBVIEW2_INSTANCE_CB_NAV_START]
 		If IsFunc($fnCallback) Then
@@ -2748,6 +2849,28 @@ Func __WebView2_NavigationStarting_Invoke($pSelf, $pSender, $pArgs)
 	If $__WebView2ExitError And $__g_iWebView2_LastError <> $__WebView2ExitError Then __WebView2_Error($sFuncName, $__WebView2ExitError, $sMessage, $__WebView2ExitExtended)
 	Return SetError($__WebView2ExitError, $__WebView2ExitExtended, $__WebView2ExitValue)
 EndFunc   ;==>__WebView2_NavigationStarting_Invoke
+
+; #INTERNAL_USE_ONLY# ====================================================================================================================
+; Name ..........: __WebView2_NavigationWait_UriMatches
+; Description ...: Compares the requested URI with the initial native navigation URI.
+; Syntax ........: __WebView2_NavigationWait_UriMatches($sRequested, $sActual)
+; Parameters ....: $sRequested - URI passed to Navigate.
+;                  $sActual - URI reported by WebView2.
+; Return values .: True when the URI matches.
+; Author ........: mLipok
+; Modified ......:
+; Remarks .......: Compare network URLs after canonicalization. Preserve path and query case.
+; Related .......: _WebView2_NavigateAndWait
+; Link ..........:
+; Example .......: No
+; ===============================================================================================================================
+Func __WebView2_NavigationWait_UriMatches($sRequested, $sActual)
+	If $sRequested == $sActual Then Return True
+	Local Const $URL_ESCAPE_UNSAFE = 0x20000000
+	Local $sCanonical = _WinAPI_UrlCanonicalize($sRequested, $URL_ESCAPE_UNSAFE)
+	If @error Or $sCanonical = "" Then Return False
+	Return $sCanonical == $sActual
+EndFunc   ;==>__WebView2_NavigationWait_UriMatches
 
 ; #INTERNAL_USE_ONLY# ===========================================================================================================
 ; Name ..........: __WebView2_NewWindowRequested_Invoke
@@ -2905,7 +3028,15 @@ Func __WebView2_NavigationCompleted_Invoke($pSelf, $pSender, $pArgs)
 		__WebView2_Trace("NAV_COMPLETE 07 get_WebErrorStatus START")
 		$oArgs.get_WebErrorStatus($iWebErrorStatus)
 		__WebView2_Trace("NAV_COMPLETE 08 get_WebErrorStatus OK value=" & $iWebErrorStatus)
-		$oArgs.get_NavigationId($iNavigationId)
+		Local $iIdResult = $oArgs.get_NavigationId($iNavigationId)
+		If Not @error And $iIdResult = $WEBVIEW2_S_OK And _
+				$__g_aWebView2_Instances[$iSlot][$__WEBVIEW2_INSTANCE_NAV_WAIT_TICKET] And _
+				IsInt($__g_aWebView2_Instances[$iSlot][$__WEBVIEW2_INSTANCE_NAV_WAIT_ID]) And _
+				$__g_aWebView2_Instances[$iSlot][$__WEBVIEW2_INSTANCE_NAV_WAIT_ID] = $iNavigationId Then
+			$__g_aWebView2_Instances[$iSlot][$__WEBVIEW2_INSTANCE_NAV_WAIT_SUCCESS] = $bSuccess
+			$__g_aWebView2_Instances[$iSlot][$__WEBVIEW2_INSTANCE_NAV_WAIT_STATUS] = $iWebErrorStatus
+			$__g_aWebView2_Instances[$iSlot][$__WEBVIEW2_INSTANCE_NAV_WAIT_DONE] = True
+		EndIf
 
 		Local $fnCallback = $__g_aWebView2_Instances[$iSlot][$__WEBVIEW2_INSTANCE_CB_NAV_COMPLETE]
 		If IsFunc($fnCallback) Then

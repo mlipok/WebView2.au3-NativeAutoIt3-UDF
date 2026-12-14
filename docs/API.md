@@ -219,6 +219,12 @@ Sets zoom, where `1.0` is 100%.
 
 `NavigateToString()` follows WebView2's own size/origin limitations.
 
+### `_WebView2_NavigateAndWait($iWebView, $sURI[, $iTimeoutMs = 30000])`
+
+Starts an absolute-URI navigation and waits for the matching native `NavigationCompleted` event. Returns `True` on native success. A `False` result has `@error`: invalid parameters or instance, a busy view, a native start error, a configured sleep-callback abort, timeout, or `$WEBVIEW2_ERR_NAVIGATION_FAILED` with the native web error status in `@extended`. The timeout stops waiting; it does not stop WebView2.
+
+Call from the host loop outside native callbacks. The initial URI identifies the start and the native navigation ID correlates completion, including redirects. Avoid a competing navigation to the same URI on that view, including retrying it while an earlier attempt is still starting. Use this helper for document navigation. A fragment-only change may not produce the native event pair. Existing callbacks retain direct or queued delivery. Wait for a separate page-ready signal if the application loads additional data after navigation. [Example 058](../examples/058_NavigateAndCapture.au3) captures a PNG after successful navigation. [Native navigation events](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/navigation-events)
+
 ### `_WebView2_SetVirtualHostNameToFolderMapping($iWebView, $sHostName, $sFolderPath[, $iAccessKind = $WEBVIEW2_HOST_RESOURCE_ACCESS_DENY])`
 Maps an existing local folder to `https://<host>/` in one WebView2 instance through `ICoreWebView2_3`. Call it before navigation. Returns `True` on success, or `False` with `@error` for invalid instance/parameters or a native HRESULT (`@extended`). No local HTTP server is needed. Cross-origin modes are `$WEBVIEW2_HOST_RESOURCE_ACCESS_DENY` (default), `$WEBVIEW2_HOST_RESOURCE_ACCESS_ALLOW`, and `$WEBVIEW2_HOST_RESOURCE_ACCESS_DENY_CORS`. The host name excludes scheme and path; use an absolute folder path. See [example 026](../examples/026_VirtualHostMapping.au3).
 
